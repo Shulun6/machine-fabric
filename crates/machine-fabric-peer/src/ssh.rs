@@ -254,6 +254,7 @@ impl ManagedSshPeer {
                 }
                 let started = Instant::now();
                 let mut last_close = CloseReason::Disconnected;
+                let mut ssh_status = None;
                 if let Ok((transport, child)) = endpoint.open() {
                     match PeerConnection::start(
                         transport,
@@ -278,7 +279,7 @@ impl ManagedSshPeer {
                             last_close = peer.wait_closed();
                             // Close happens before reaping, so a blocked SSH read is interrupted.
                             peer.close();
-                            let _ = child.lock().expect("SSH child").wait();
+                            ssh_status = child.lock().expect("SSH child").wait().ok();
                             if !peer.wait_drained(policy.drain_timeout) {
                                 last_close = CloseReason::DrainIncomplete;
                                 worker.stop.store(true, Ordering::Release);
@@ -287,9 +288,37 @@ impl ManagedSshPeer {
                         Err(_) => {
                             let mut child = child.lock().expect("SSH child");
                             let _ = child.kill();
-                            let _ = child.wait();
+                            ssh_status = child.wait().ok();
                         }
                     }
+                }
+                if last_close == CloseReason::DrainIncomplete
+                    || (!worker.stop.load(Ordering::Acquire) && lease.ended().is_none())
+                {
+                    use std::io::Write;
+                    let at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default();
+                    // Reaping may follow local teardown; this is the local SSH status.
+                    let code = ssh_status.as_ref().and_then(|s| s.code());
+                    #[cfg(unix)]
+                    let signal = ssh_status
+                        .as_ref()
+                        .and_then(std::os::unix::process::ExitStatusExt::signal);
+                    #[cfg(not(unix))]
+                    let signal: Option<i32> = None;
+                    let field =
+                        |n: Option<i32>| n.map_or_else(|| "unknown".into(), |n| n.to_string());
+                    let generation = worker.state.lock().expect("managed peer").status.generation;
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "fabric_ssh_end at_ms={} generation={} reason={:?} exit_code={} exit_signal={}",
+                        at.as_millis(),
+                        generation,
+                        last_close,
+                        field(code),
+                        field(signal)
+                    );
                 }
                 {
                     let mut state = worker.state.lock().expect("managed peer");

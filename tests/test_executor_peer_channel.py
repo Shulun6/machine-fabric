@@ -319,6 +319,8 @@ class ExecutorPeerChannelTests(unittest.TestCase):
             status = rpc(self.root / "a-control", "peer.status")["result"]["channel"]
             return status["state"] == "ready" and status["generation"] > before
         until(reconnected)
+        self.assertRegex((self.root / "client.log").read_text(),
+                         r"fabric_ssh_end at_ms=\d+ generation=\d+ reason=\w+ exit_code=(?:unknown|-?\d+) exit_signal=(?:unknown|\d+)")
         self.assertEqual(len(self.tools[1].calls), 1)
         self.assertTrue(self.call("a", "echo")["ok"])
         self.assertEqual(len(self.tools[1].calls), 2)
