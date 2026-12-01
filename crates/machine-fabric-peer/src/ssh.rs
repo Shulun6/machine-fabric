@@ -4,12 +4,33 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+
+// All peers share one bounded sink. A supervisor may stop draining stderr, even
+// during shutdown, so the reconnect worker must never wait for a log write.
+fn log_ssh_end(line: String) {
+    static SINK: OnceLock<Option<mpsc::SyncSender<String>>> = OnceLock::new();
+    if let Some(sink) = SINK.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<String>(32);
+        thread::Builder::new()
+            .name("fabric-ssh-log".into())
+            .spawn(move || {
+                for line in rx {
+                    let _ = writeln!(std::io::stderr(), "{line}");
+                }
+            })
+            .ok()
+            .map(|_| tx)
+    }) {
+        let _ = sink.try_send(line);
+    }
+}
 
 /// Private executor configuration, never an Agent-facing connection descriptor.
 /// `remote_command` is the administrator-provisioned forced peer entrypoint,
@@ -295,7 +316,6 @@ impl ManagedSshPeer {
                 if last_close == CloseReason::DrainIncomplete
                     || (!worker.stop.load(Ordering::Acquire) && lease.ended().is_none())
                 {
-                    use std::io::Write;
                     let at = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default();
@@ -310,15 +330,14 @@ impl ManagedSshPeer {
                     let field =
                         |n: Option<i32>| n.map_or_else(|| "unknown".into(), |n| n.to_string());
                     let generation = worker.state.lock().expect("managed peer").status.generation;
-                    let _ = writeln!(
-                        std::io::stderr(),
+                    log_ssh_end(format!(
                         "fabric_ssh_end at_ms={} generation={} reason={:?} exit_code={} exit_signal={}",
                         at.as_millis(),
                         generation,
                         last_close,
                         field(code),
                         field(signal)
-                    );
+                    ));
                 }
                 {
                     let mut state = worker.state.lock().expect("managed peer");

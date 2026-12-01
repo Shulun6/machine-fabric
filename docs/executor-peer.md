@@ -235,7 +235,8 @@ requests use the slots. The executor owns the directory and limits file writes t
 the forced-command account. These records do not authorize renewal or replay.
 
 The connecting adapter writes a bounded-format `fabric_ssh_end` line to stderr
-after an unexpected SSH attempt ends. It includes the connection generation,
+after an unexpected SSH attempt ends. A process-wide bounded queue drops new log lines
+when the stderr writer falls behind, so reconnect and shutdown can proceed. It includes the connection generation,
 close reason and local child exit code or Unix signal when available. A local
 teardown may have stopped the child before its status was collected.
 
