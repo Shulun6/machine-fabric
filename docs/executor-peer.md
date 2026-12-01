@@ -231,7 +231,8 @@ by the first UUID byte. Bytes 0–15 hold the request UUID, 16–19 the little-e
 PID, 20 the stage (1 received, 2 reply written, 3 write failed, 4 channel stopped)
 and 24–31 the little-endian Unix timestamp in milliseconds. Match the full UUID;
 a missing or replaced slot leaves the outcome unknown. Only status and renewal
-requests use the slots. The executor owns the directory and limits file writes to
+requests use the slots. Bare UUIDs and the default CLI `req_<uuid>` IDs use the
+same UUID bytes. The executor owns the directory and limits file writes to
 the forced-command account. These records do not authorize renewal or replay.
 
 The connecting adapter writes a bounded-format `fabric_ssh_end` line to stderr

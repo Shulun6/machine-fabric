@@ -624,9 +624,11 @@ impl ControlledRpcServer {
                                     {
                                         return None;
                                     }
-                                    uuid::Uuid::parse_str(&request.request_id)
-                                        .ok()
-                                        .map(|id| (file, id))
+                                    let raw = request
+                                        .request_id
+                                        .strip_prefix("req_")
+                                        .unwrap_or(&request.request_id);
+                                    uuid::Uuid::parse_str(raw).ok().map(|id| (file, id))
                                 });
                                 write_control_evidence(trace, ControlStage::Received);
                                 if stopped() {
@@ -933,6 +935,52 @@ mod control_evidence_tests {
         done.store(true, Ordering::Release);
         worker.join().unwrap().unwrap();
         assert!(reply.ok);
+    }
+
+    #[test]
+    fn default_control_request_ids_are_recorded_after_reply() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("control");
+        let evidence = root.path().join("control-evidence.bin");
+        let mut bytes = vec![0; 8200];
+        bytes[..8].copy_from_slice(b"CCMCTRL1");
+        fs::write(&evidence, bytes).unwrap();
+        let mut server = ControlledRpcServer::bind(&path).unwrap();
+        server.observe_control(&evidence);
+        let done = Arc::new(AtomicBool::new(false));
+        let stopping = done.clone();
+        let worker = thread::spawn(move || {
+            server.serve(
+                |r| Response::success(r.request_id, serde_json::Value::Null),
+                move || stopping.load(Ordering::Acquire),
+                2048,
+                2,
+            )
+        });
+        for action in ["peer.status", "peer.renew"] {
+            let request = Request::new(action, serde_json::Value::Null);
+            let id =
+                uuid::Uuid::parse_str(request.request_id.strip_prefix("req_").unwrap()).unwrap();
+            let response =
+                call_unix_controlled(&path, &request, 2048, Duration::from_secs(2), &|| false)
+                    .unwrap();
+            assert_eq!(response.request_id, request.request_id);
+            let offset = 8 + usize::from(id.as_bytes()[0]) * 32;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let bytes = fs::read(&evidence).unwrap();
+                if &bytes[offset..offset + 16] == id.as_bytes() && bytes[offset + 20] == 2 {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "missing reply evidence for {action}"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        done.store(true, Ordering::Release);
+        worker.join().unwrap().unwrap();
     }
 
     #[test]
